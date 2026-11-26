@@ -2,11 +2,28 @@
 
 The test is [test.md](test.md) (v3: 32 questions, 38 points). The key is [answer-key.md](answer-key.md), and the build process is in [blueprint.md](blueprint.md). Scores come from `codebase-learning-toolkit/skills/pretest-builder/score_test.py`. Short answers were scored by hand with the key's rubric.
 
-## 1. Student (Shashank): **not yet taken**
+## 1. Student (Shashank)
 
 | | Pre-test | Post-test |
 |---|---|---|
-| Score | _pending_ | _pending_ |
+| Score | **37 / 38 (97%)**: [answers](results/pre-answers.md), [score](results/pre-score.md) | **36 / 38 (95%)**: [answers](results/post-answers.md), [score](results/post-score.md) |
+
+**What changed between pre and post**
+
+| Q | Topic | Pre | Post | Interpretation |
+|---|---|---|---|---|
+| 27 | Where new manifests live | ✗ A (legacy `manifests/`) | ✓ D (`manifests-v2/`) | **Learned.** This is repo-specific and was covered in SPEC.md. |
+| 26 | 80% early-eviction threshold | ✓ D, marked "(guess)" | "don't know" | A lucky guess replaced by an honest "don't know" |
+| 32 | Tool-call ID format | ✓ C, marked "(guess)" | "don't know" | Same as Q26 |
+
+Net: −1 point. Of the pre-test's six "(guess)" multiple-choice answers, three were confirmed with confidence after studying (28, 29, 31), two became honest "don't know" (26, 32), and one was already correct (20). The score barely moves because the pre-test started at the ceiling. **Better evidence of learning is in the open-ended answers**, which went from general statements to specific, code-level ones:
+- **Q6, Q11:** the post answers name the mechanisms: `ChatMiddleware` wrapping `c.Writer`, `processPending` serializing loads, and `useLoadedRunner` sharing runners.
+- **Q7:** the post answer explains *why* `keep_alive: 0` unloads the model: the refCount reaches 0 and the timer fires. It also adds `ollama stop`.
+- **Q21:** "(guess)" became the exact command with the three scopes (`fast`, `release`, `library`).
+- **Q23:** a third reason was added: wrapping upstream `llama-server` over an HTTP boundary (`/health`, `/completion`).
+- **Q24:** mentions `modelShowCacheable` and the CONTRIBUTING test and commit rules.
+
+**Note on the pre-test (recorded for transparency).** The pre-test was taken on 2026-11-26 and submitted in chat. All 27 multiple-choice answers have the same letters as the AI baseline run (`results/ai/ai-pre-v3-answers.md`), including its one incorrect answer. That AI file was in the same folder when the test was taken. When asked, the student confirmed the answers are their own. One consequence: at 97%, the pre-test leaves almost no room to measure learning, so the post-test can show at most a 1-point gain. The open-ended explanations in Part G and what the student can explain about the fix (Part 3) are better evidence of what was learned.
 
 The pre-test must be taken **by the student, before** opening `study/specs`, `study/examples`, the answer key or the ollama code. Then use the tools (tour, SPEC, trace, Q&A) and take the same test again as `results/post-answers.md`. Score both:
 ```sh
