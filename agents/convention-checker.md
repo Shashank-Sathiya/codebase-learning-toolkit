@@ -31,6 +31,11 @@ the touched packages only (e.g. `gofmt -l`, `go vet ./pkg/...`,
 `go test ./pkg/...`) and report exact output. If not available, say so —
 never claim a check passed that you did not run.
 
+## 2b. Duplicate work
+`gh pr list --repo <owner>/<repo> --state open --search "<issue#> OR <keywords>"`.
+If another open PR addresses the same issue, report it prominently. Submitting
+a duplicate adds review load for maintainers.
+
 ## 3. Report
 ```markdown
 # Convention check: <branch/commit>

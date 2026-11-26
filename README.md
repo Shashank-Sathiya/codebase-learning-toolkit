@@ -68,7 +68,7 @@ When running them against a repo you don't trust, use `python -I` and keep
 the toolkit outside that repo.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for how these were designed and tested,
-and [docs/examples/](docs/examples/) for real outputs on ollama.
+and [docs/examples/](docs/examples/README.md) for real outputs of every tool on ollama.
 
 ## License
 MIT

@@ -42,6 +42,13 @@ explanation, and **citation file:line** for each. Re-open every citation to
 verify. Spec citations marked `~`/`approx` are leads, not evidence. Never copy
 one into the key without opening the file (in testing, about 1 in 25 was off). Include a scoring rubric for short answers (full/half/zero credit).
 
+## Stage 4b: pilot
+Give the test to a fresh AI subagent that may read only `test.md`. If it
+scores more than 80% from prior knowledge alone, add harder repo-specific
+items. Check the distribution of correct letters. Shuffle options with a
+fixed seed so the key isn't guessable (in testing, v1 had no 'A' answers at all).
+Score runs with `score_test.py`.
+
 ## Stage 5 — administer & score
 - Give the learner **only `test/test.md`**. Do not show the key or specs, and
   do not discuss the code with them until they submit pre-test answers.

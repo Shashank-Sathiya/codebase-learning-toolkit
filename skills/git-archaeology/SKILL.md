@@ -56,7 +56,9 @@ timeline
    which writes `churn.html` (heatmap of file × month).
 
 ## Notes
-- A blobless/partial clone fetches blobs lazily; `log -L` on old history may
-  download objects — that's fine, but slower.
+- **Use a full clone.** A blobless or partial clone fetches each old blob over
+  the network during `log -L`/`-S`. That is very slow and fails if the network
+  drops. Convert one with: `git config --unset remote.origin.partialclonefilter;
+  git config remote.origin.promisor false; git fetch --refetch origin`.
 - Distinguish **moves/reformatting** from real changes (`git log -L` follows
   content; use `git blame -w -M -C` to see through whitespace and moves).

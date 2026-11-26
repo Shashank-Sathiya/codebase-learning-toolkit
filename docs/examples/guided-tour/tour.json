@@ -1,0 +1,353 @@
+{
+  "title": "Ollama in 15 stops: a user chats with a model",
+  "repo": "ollama/ollama",
+  "commit": "b207a5a3",
+  "audience": "CS student who knows Go basics, new to Ollama, preparing to contribute a small bug fix",
+  "chapters": [
+    {
+      "title": "1. Front door: the CLI",
+      "stops": [
+        {
+          "id": "cli-register",
+          "title": "Registering `ollama run`",
+          "file": "cmd/cmd.go",
+          "lines": [
+            2616,
+            2632
+          ],
+          "narration": "Everything starts with a cobra command. `main.go` is only `cobra.CheckErr(cmd.NewCLI().ExecuteContext(...))`, and `NewCLI` builds the tree of subcommands. Here is the `run` command. Two fields matter most: `PreRunE: checkServerHeartbeat` runs first and pings the server (starting the desktop app if it is down), and `RunE: RunHandler` is the function that actually does the work. Flags such as `--keepalive`, `--format` and `--think` are attached right below and are read back inside `RunHandler`. Remember this shape: the CLI is a thin client; it never loads a model itself.",
+          "look_for": [
+            "PreRunE vs RunE",
+            "Args: cobra.MinimumNArgs(1)",
+            "the Use string 'run MODEL [PROMPT]'"
+          ],
+          "check": {
+            "q": "Which function runs when you type `ollama run llama3 \"hi\"`, and which runs before it?",
+            "a": "RunHandler runs; checkServerHeartbeat runs first as PreRunE.",
+            "explain": "cobra calls PreRunE, then RunE. The heartbeat makes sure a server is reachable before any work starts."
+          },
+          "next_hint": "RunHandler checks the model, picks interactive or one-shot mode, and both paths end in `chat()`, which builds the API request."
+        }
+      ]
+    },
+    {
+      "title": "2. The HTTP API",
+      "stops": [
+        {
+          "id": "cli-chat-request",
+          "title": "chat() builds an api.ChatRequest and streams the reply",
+          "file": "cmd/cmd.go",
+          "lines": [
+            2093,
+            2123
+          ],
+          "narration": "Inside `chat`, the CLI turns its `runOptions` into an `api.ChatRequest` (model, messages, format, options, think, keep-alive) and calls `client.Chat(ctx, req, fn)`. The callback `fn`, defined just above these lines, is invoked once per streamed chunk and prints tokens as they arrive. Notice the small quirk at the top: `--format json` is wrapped in quotes because `Format` is a `json.RawMessage` and must be valid JSON. Also see error handling: Ctrl-C cancels the context and returns `nil, nil`; an \"upstream error\" string match prints a friendly message. This is a typical place for CLI bug fixes.",
+          "look_for": [
+            "json.RawMessage(opts.Format)",
+            "context.Canceled handling",
+            "client.Chat(cancelCtx, req, fn)"
+          ],
+          "check": {
+            "q": "Why is `opts.Format` wrapped in quotes when it equals \"json\"?",
+            "a": "Because ChatRequest.Format is json.RawMessage, so the bare word json would not be valid JSON.",
+            "explain": "A raw message is sent verbatim; the string \"json\" must be a quoted JSON string, while a JSON schema is passed as an object."
+          },
+          "next_hint": "The request type itself lives in the `api` package, shared by client and server."
+        },
+        {
+          "id": "api-chatrequest",
+          "title": "The wire type: api.ChatRequest",
+          "file": "api/types.go",
+          "lines": [
+            138,
+            167
+          ],
+          "narration": "`api.ChatRequest` is the JSON contract between every client and the server. The struct tags (`json:\"model\"`, `json:\"keep_alive,omitempty\"`) define the field names you see in the docs. Pointer fields such as `Stream *bool` and `KeepAlive *Duration` are deliberate: nil means \"not provided\", which is different from false or zero. The comment on `Stream` says it is true by default, so the server treats only an explicit `false` as non-streaming. When you add or fix an option, this struct is the first place to look, and changes here affect the Go client, the CLI and the OpenAI-compatible layer.",
+          "look_for": [
+            "pointer fields for optional values",
+            "Stream default",
+            "Options map[string]any"
+          ],
+          "check": {
+            "q": "Why is `Stream` a `*bool` rather than a `bool`?",
+            "a": "So the server can tell 'omitted' (nil, default true) apart from an explicit false.",
+            "explain": "A plain bool would be false when absent, which would wrongly disable streaming by default."
+          },
+          "next_hint": "`client.Chat` marshals this struct and POSTs it. How does the response come back?"
+        },
+        {
+          "id": "client-stream",
+          "title": "The client reads newline-delimited JSON",
+          "file": "api/client.go",
+          "lines": [
+            221,
+            259
+          ],
+          "narration": "`Client.Chat` (line 297) is just `c.stream(ctx, POST, \"/api/chat\", req, ...)` plus a JSON decode per line. `stream` sets `Accept: application/x-ndjson` earlier on, then this loop scans the response body line by line. Each line is first decoded into a tiny struct that only looks for `error` and `signin_url`. Status codes >= 400 become typed errors (`StatusError`, `AuthorizationError`); an `error` field inside a 200 stream becomes a plain error; otherwise the raw bytes go to the callback `fn`, which Chat uses to decode a `ChatResponse`. That is why the CLI sees tokens incrementally.",
+          "look_for": [
+            "scanner.Scan loop",
+            "StatusError vs AuthorizationError",
+            "fn(bts)"
+          ],
+          "check": {
+            "q": "What happens if the server sends `{\"error\":\"boom\"}` on a line with HTTP 200?",
+            "a": "stream returns errors.New(\"boom\") and the callback is never called for that line.",
+            "explain": "The `errorResponse.Error != \"\"` check runs before `fn(bts)`; this is how mid-stream failures surface to the caller."
+          },
+          "next_hint": "Now to the server side: which handler receives `/api/chat`?"
+        },
+        {
+          "id": "routes-table",
+          "title": "The route table: /api/chat and the OpenAI shim",
+          "file": "server/routes.go",
+          "lines": [
+            2435,
+            2446
+          ],
+          "narration": "`GenerateRoutes` registers every endpoint on a gin router. `/api/chat` goes to `s.ChatHandler`, wrapped by `withInferenceRequestLogging`. Look at `/v1/chat/completions` just below: it reuses the very same `ChatHandler`, but first runs `cloudPassthroughMiddleware` and `middleware.ChatMiddleware`, which rewrites an OpenAI-style body into an `api.ChatRequest` and wraps the response writer to convert output back. So one handler serves several wire formats, which means a bug in `ChatHandler` can show up in all of them. Global CORS and host-check middleware are applied earlier in the same function.",
+          "look_for": [
+            "same ChatHandler for /api/chat and /v1/chat/completions",
+            "middleware chain order",
+            "GenerateHandler for /api/generate"
+          ],
+          "check": {
+            "q": "How does the OpenAI-compatible endpoint reach the native chat logic?",
+            "a": "Middleware converts the request to api.ChatRequest, then the same s.ChatHandler runs.",
+            "explain": "The route chain is cloud passthrough, ChatMiddleware, then ChatHandler; the middleware also wraps the writer to translate the reply."
+          },
+          "next_hint": "Let's open ChatHandler and follow what it does with the request."
+        },
+        {
+          "id": "chathandler-lookup",
+          "title": "ChatHandler validates and resolves the model",
+          "file": "server/routes.go",
+          "lines": [
+            3074,
+            3111
+          ],
+          "narration": "The handler has already bound the JSON body into an `api.ChatRequest` (400 on a missing or malformed body) and checked `top_logprobs`. Here it parses the model reference, short-circuits cloud models to a proxy, and normalizes the optional `runner` name. Then `getExistingModelForRunner` loads the local model from disk. Notice the error mapping: `os.ErrNotExist` becomes 404 `model '%s' not found`, bad names and incompatible manifests become 400, everything else 500. If you ever fix a wrong status code, this switch is where it lives. After this the handler checks capabilities, thinking support and finally asks the scheduler for a runner.",
+          "look_for": [
+            "modelSourceCloud branch",
+            "normalizeRunner",
+            "switch mapping errors to HTTP status codes"
+          ],
+          "check": {
+            "q": "What HTTP status does a request for a model that is not downloaded get?",
+            "a": "404 with `model '<name>' not found`.",
+            "explain": "getExistingModelForRunner returns an error wrapping os.ErrNotExist, which the switch maps to http.StatusNotFound."
+          },
+          "next_hint": "With a model in hand, the server needs a loaded process to run it: the scheduler."
+        }
+      ]
+    },
+    {
+      "title": "3. Scheduler and runner",
+      "stops": [
+        {
+          "id": "sched-getrunner",
+          "title": "Scheduler.getRunner: reuse or enqueue",
+          "file": "server/sched.go",
+          "lines": [
+            224,
+            260
+          ],
+          "narration": "`ChatHandler` calls `scheduleRunnerForModel` (routes.go), which checks capabilities, computes options and then calls this `getRunner`. It clamps the context size, wraps the ask in an `LlmRequest` with two channels (`successCh`, `errCh`) and looks up the model in the `loaded` map. If a runner is already loaded and `needsReload` is false, `useLoadedRunner` hands it back immediately. Otherwise the request is pushed to `pendingReqCh`; if that buffered channel is full, `ErrMaxQueue` is returned instead of blocking. The caller then waits on whichever channel answers first. This channel-based handoff is how requests and the single scheduling loop communicate.",
+          "look_for": [
+            "LlmRequest with successCh/errCh",
+            "needsReload",
+            "select with default -> ErrMaxQueue"
+          ],
+          "check": {
+            "q": "What happens when too many requests are already queued?",
+            "a": "The non-blocking send fails and `ErrMaxQueue` is sent on errCh.",
+            "explain": "The `select` with a `default` case avoids blocking; the queue size is governed by OLLAMA_MAX_QUEUE."
+          },
+          "next_hint": "Queued requests are consumed by a single goroutine: processPending."
+        },
+        {
+          "id": "sched-processpending",
+          "title": "processPending: reuse, reload, evict or load",
+          "file": "server/sched.go",
+          "lines": [
+            292,
+            316
+          ],
+          "narration": "`processPending` is the scheduler's decision loop and handles one request at a time. After taking a snapshot of `loaded` under `loadedMu`, three cases follow. If a runner for this model exists, `reloadReason` says whether it can serve the request; an empty reason means reuse it (`useLoadedRunner`), otherwise mark it for expiry and reload. If no runner exists but the number of loaded models has reached `maxRunners`, find one to unload. Otherwise (the branch continuing past these lines) it refreshes GPU info and calls `load`. Serial processing explains why loads do not race. When you debug 'model reloaded unexpectedly', start at `reloadReason`.",
+          "look_for": [
+            "loadedMu lock/unlock around the snapshot",
+            "reloadReason",
+            "findRunnerToUnload"
+          ],
+          "check": {
+            "q": "When does the scheduler evict another model?",
+            "a": "When there is no runner for this model and the loaded count already reached maxRunners.",
+            "explain": "The `else if maxRunners > 0 && loadedCount >= int(maxRunners)` branch calls findRunnerToUnload."
+          },
+          "next_hint": "A new load ends in spawning a real process. See how."
+        },
+        {
+          "id": "runner-spawn",
+          "title": "Spawning llama-server on a free local port",
+          "file": "llm/llama_server.go",
+          "lines": [
+            402,
+            430
+          ],
+          "narration": "Ollama does not run inference in the Go process. `startLlamaServer` finds the llama-server binary, asks the OS for a free port by listening on `localhost:0` and closing, and builds a command line: the model path, `--host 127.0.0.1`, `-c` (context size times parallel slots) and more flags added in the lines below. Later in this function `exec.Command` starts the process. Afterwards the scheduler's `load` registers a `runnerRef` and calls `WaitUntilRunning`, which polls the server's `/health` endpoint. From then on `r.Completion` talks to it with HTTP on that port, so the runner is just another local HTTP server.",
+          "look_for": [
+            "port 0 trick",
+            "-c NumCtx*numParallel",
+            "--host 127.0.0.1"
+          ],
+          "check": {
+            "q": "How does Ollama choose the runner's port?",
+            "a": "It listens on localhost:0 to let the OS pick a free port, then closes it and passes that port to llama-server.",
+            "explain": "If that fails it falls back to a random port in 49152-65534."
+          },
+          "next_hint": "Back in ChatHandler, with a runner ready, the prompt must be built."
+        }
+      ]
+    },
+    {
+      "title": "4. Prompt rendering and output parsing",
+      "stops": [
+        {
+          "id": "render-prompt",
+          "title": "renderPrompt: messages become one prompt string",
+          "file": "server/prompt.go",
+          "lines": [
+            146,
+            167
+          ],
+          "narration": "Models expect a single text prompt with special tokens, not a list of messages. `chatPrompt` (above this) trims old messages to fit the context window and then calls `renderPrompt`. There are two rendering paths. If the model config names a `Renderer`, a Go renderer from the `renderers` package builds the text. Otherwise the model's Go-template (from its Modelfile or manifest) is executed with `template.Values` containing messages, tools and thinking flags. The result is the exact string handed to the runner. Bugs like 'model repeats itself' or 'system prompt ignored' are often template or renderer problems found here.",
+          "look_for": [
+            "m.Config.Renderer",
+            "m.Template.Execute",
+            "template.Values fields"
+          ],
+          "check": {
+            "q": "When is the Go template NOT used to render the prompt?",
+            "a": "When the model config sets a Renderer; then renderers.RenderWithRenderer is used.",
+            "explain": "The first `if m.Config.Renderer != \"\"` returns before the template path runs."
+          },
+          "next_hint": "The model's raw output also needs interpreting: thinking text, tool calls and so on."
+        },
+        {
+          "id": "chat-parse-stream",
+          "title": "The completion callback parses thinking and tool calls",
+          "file": "server/routes.go",
+          "lines": [
+            3408,
+            3442
+          ],
+          "narration": "`r.Completion` streams chunks from the runner into a callback. For each chunk the handler builds an `api.ChatResponse`, then post-processes the raw text. If the model has a builtin parser (chosen with `parserNameForModel`), `builtinParser.Add` splits the chunk into content, thinking and tool calls, and the result is sent on channel `ch`. Otherwise, a generic `thinkTagParser` separates text inside the model's think tags (found from its template). When the parser needs more text to decide, it returns nothing and the chunk is held back. A goroutine feeds `ch`, and `writeChatResponse` drains it into NDJSON, which the client from stop 4 reads.",
+          "look_for": [
+            "builtinParser.Add(r.Content, r.Done)",
+            "thinkTagParser.AddContent",
+            "ch <- res"
+          ],
+          "check": {
+            "q": "Why might a streamed chunk produce no response to the client?",
+            "a": "The parser is buffering: it needs more text to decide whether it is thinking, content or a tool call.",
+            "explain": "In the thinkTag branch, if both thinking and remaining content are empty and the chunk is not done, the callback returns without sending."
+          },
+          "next_hint": "The reply is done. What do model names refer to on disk?"
+        }
+      ]
+    },
+    {
+      "title": "5. Model names and storage",
+      "stops": [
+        {
+          "id": "model-name-defaults",
+          "title": "Names get defaults: model becomes registry.ollama.ai/library/model:latest",
+          "file": "types/model/name.go",
+          "lines": [
+            38,
+            58
+          ],
+          "narration": "When you type `llama3`, that is a partial name. `model.ParseName` merges what you typed with `DefaultName()`: host `registry.ollama.ai`, namespace `library`, tag `latest` and scheme `https`. The `Name` struct (defined further down) holds Host, Namespace, Model, Tag and ProtocolScheme. The default constants live here, so changing a default registry or tag means editing this block. The unit test `TestNameparseNameDefault` checks that `xx` becomes `registry.ollama.ai/library/xx:latest`. `ChatHandler` called `modelRef.Name.String()` earlier, which relied on this canonical form.",
+          "look_for": [
+            "the four default constants",
+            "DefaultName leaves Model empty",
+            "Merge in ParseName"
+          ],
+          "check": {
+            "q": "What does `ollama run llama3` resolve to as a full name?",
+            "a": "registry.ollama.ai/library/llama3:latest",
+            "explain": "Host, namespace and tag are all filled in from DefaultName."
+          },
+          "next_hint": "A fully qualified name maps to files on disk: a manifest plus blobs."
+        },
+        {
+          "id": "manifest-struct",
+          "title": "A manifest lists layers; layers are blobs by digest",
+          "file": "manifest/manifest.go",
+          "lines": [
+            43,
+            58
+          ],
+          "narration": "On disk, a model is a small JSON manifest plus content-addressed blobs. `Manifest` has a `Config` layer and a list of `Layers` (weights, template, system prompt, parameters, licenses, each a `Layer` with a media type, digest and size, defined in layer.go). `Manifests` and `Runner` support manifest lists that pick a variant for a runner. The unexported fields cache the file path, digest and parsed config. Manifest files sit under the models directory at a path built from `Name.Filepath()` (host/namespace/model/tag), while blobs live in a flat `blobs/` folder named by digest with `:` replaced by `-` (see `BlobsPath` in paths.go). Identical layers are shared between models.",
+          "look_for": [
+            "Config Layer and Layers []Layer",
+            "Manifests for manifest lists",
+            "unexported cached fields"
+          ],
+          "check": {
+            "q": "Why can two models share disk space for the same weights?",
+            "a": "Blobs are stored by content digest, so identical layers map to the same blob file.",
+            "explain": "Each manifest only references layers by digest; NewLayer reuses an existing blob ('using existing layer')."
+          },
+          "next_hint": "You know the whole path. Last: how to verify and ship a fix."
+        }
+      ]
+    },
+    {
+      "title": "6. Testing and contributing",
+      "stops": [
+        {
+          "id": "test-chatprompt",
+          "title": "A table-driven test: TestChatPrompt",
+          "file": "server/prompt_test.go",
+          "lines": [
+            25,
+            62
+          ],
+          "narration": "Ollama's Go tests follow the standard table-driven style. `TestChatPrompt` parses a tiny template, defines a `cases` slice with a name, a model, a token limit, truncate flag, input messages and an embedded `expect` struct, then (further down) loops with `t.Run`. The first two cases show behavior you just read about: with a large limit all messages are kept; with `limit: 1` the oldest messages are truncated and only the last remains. To fix a bug in prompt building, add a case here that fails first, then change `chatPrompt`. Run just this test from the repo root with `go test ./server -run TestChatPrompt`; the whole suite is `go test ./...`.",
+          "look_for": [
+            "the cases slice",
+            "embedded expect struct",
+            "limit and truncate fields"
+          ],
+          "check": {
+            "q": "How would you run only this test?",
+            "a": "go test ./server -run TestChatPrompt",
+            "explain": "-run takes a regex matched against test names; ./server limits it to that package."
+          },
+          "next_hint": "Finally, what the maintainers expect from a pull request."
+        },
+        {
+          "id": "contributing-rules",
+          "title": "Commit messages and tests the project expects",
+          "file": "CONTRIBUTING.md",
+          "lines": [
+            48,
+            84
+          ],
+          "narration": "Before opening a PR, read these rules. The commit title must be `<package>: <short description>`, where the package is the most affected Go package, and the description starts lowercase and continues the sentence 'This changes Ollama to...'. Prefixes like `feat:` or `fix:` are explicitly listed as bad examples. The Tests section asks you to include tests that check behavior rather than implementation. New dependencies need justification. Elsewhere in the file, bug fixes are called ideal issues, while larger or non-trivial changes should be discussed in an issue first. A good first contribution is therefore a small bug fix with a table-driven test like the previous stop.",
+          "look_for": [
+            "<package>: <short description>",
+            "Bad Examples list",
+            "Tests: behavior, not implementation"
+          ],
+          "check": {
+            "q": "Which of these is an acceptable commit title: `fix: handle nil keep_alive` or `server: handle nil keep_alive in chat`?",
+            "a": "server: handle nil keep_alive in chat",
+            "explain": "It follows <package>: lowercase description; the `fix:` style is listed under Bad Examples."
+          },
+          "next_hint": "That's the end of the tour. Pick a failing behavior, find its stop, add a test, and fix it."
+        }
+      ]
+    }
+  ]
+}
