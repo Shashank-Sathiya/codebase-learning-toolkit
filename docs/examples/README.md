@@ -4,7 +4,7 @@
 |---|---|
 | code-to-spec | [SPEC.md](code-to-spec/SPEC.md) |
 | spec-extractor (subagent, 8 runs in parallel) | [subagents/spec-extractor/](subagents/spec-extractor/) |
-| code-qa | [show-tensors-verbose.md](code-qa/show-tensors-verbose.md) |
+| code-qa | [show-tensors-verbose.md](code-qa/show-tensors-verbose.md), [model-unload.md](code-qa/model-unload.md) |
 | code-visualize | [layers.md](code-visualize/layers.md), [deps.html](code-visualize/deps.html), [churn-server.html](code-visualize/churn-server.html) |
 | guided-tour | [tour.html](guided-tour/tour.html) (open in a browser) |
 | path-trace / code-tracer | [trace.md](path-trace/ollama-run/trace.md), [trace.html](path-trace/ollama-run/trace.html) |
